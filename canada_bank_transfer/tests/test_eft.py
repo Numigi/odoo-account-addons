@@ -242,3 +242,73 @@ class TestEFTWorkflow(AccountEFTCase):
         self.eft.action_approve()
         with pytest.raises(ValidationError):
             self.eft.unlink()
+
+    def test_change_partner_bank_on_posted_payment_with_writeoff(self):
+        """Changing partner_bank_id inline on an EFT for a posted payment with
+        a write-off (cash discount) must not attempt to delete accounting move lines.
+        """
+        # 1. Create a second valid bank account for supplier_1
+        second_bank_account = self.td_account.copy(
+            {
+                "acc_number": "987654321",
+                "canada_transit": "54321",
+            }
+        )
+
+        # 2. Create a posted EFT payment in CAD with a write-off line (cash discount)
+        expense_account = self.env["account.account"].search(
+            [
+                ("company_id", "=", self.journal.company_id.id),
+                ("internal_type", "=", "other"),
+                ("deprecated", "=", False),
+            ],
+            limit=1,
+        )
+        payment = self.env["account.payment"].create(
+            {
+                "journal_id": self.journal.id,
+                "partner_id": self.supplier_1.id,
+                "partner_bank_id": self.td_account.id,
+                "amount": 98.0,
+                "payment_type": "outbound",
+                "payment_method_id": self.eft_method.id,
+                "currency_id": self.env.ref("base.CAD").id,
+                "partner_type": "supplier",
+                "eft_transaction_type": "450",
+                "write_off_line_vals": {
+                    "name": "Cash Discount 2%",
+                    "amount": -2.0,
+                    "account_id": expense_account.id,
+                },
+            }
+        )
+        payment.action_post()
+
+        # Ensure the payment is posted and includes the write-off line (3 move lines)
+        assert payment.state == "posted"
+        assert len(payment.move_id.line_ids) == 3
+        move_line_ids_before = payment.move_id.line_ids.ids
+
+        # 3. Scenario 1: Create the EFT from the menu with an inline partner_bank_id update
+        eft = self.env["account.eft"].create(
+            {
+                "journal_id": self.journal.id,
+                "payment_ids": [
+                    (6, 0, [payment.id]),
+                    (1, payment.id, {"partner_bank_id": second_bank_account.id}),
+                ],
+            }
+        )
+        assert payment.partner_bank_id == second_bank_account
+        assert payment.move_id.line_ids.ids == move_line_ids_before
+
+        # 4. Scenario 2: Update partner_bank_id later on an existing EFT
+        eft.write(
+            {
+                "payment_ids": [
+                    (1, payment.id, {"partner_bank_id": self.td_account.id}),
+                ]
+            }
+        )
+        assert payment.partner_bank_id == self.td_account
+        assert payment.move_id.line_ids.ids == move_line_ids_before
