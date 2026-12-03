@@ -247,26 +247,28 @@ class TestEFTWorkflow(AccountEFTCase):
         """Changing partner_bank_id inline on an EFT for a posted payment with
         a write-off (cash discount) must not attempt to delete accounting move lines.
         """
-        # 1. Create a second valid bank account for the vendor
-        second_bank_account = self.partner_bank.copy(
+        # 1. Create a second valid bank account for supplier_1
+        second_bank_account = self.td_account.copy(
             {
                 "acc_number": "987654321",
                 "canada_transit": "54321",
             }
         )
 
-        # 2. Create a vendor bill and register a payment with a cash discount (write-off)
+        # 2. Create a vendor bill in CAD and register a payment with a cash discount (write-off)
         expense_account = self.env["account.account"].search(
             [
-                ("company_id", "=", self.env.company.id),
-                ("user_type_id.type", "=", "other"),
+                ("company_id", "=", self.journal.company_id.id),
+                ("internal_type", "=", "other"),
+                ("deprecated", "=", False),
             ],
             limit=1,
         )
         bill = self.env["account.move"].create(
             {
                 "move_type": "in_invoice",
-                "partner_id": self.partner.id,
+                "partner_id": self.supplier_1.id,
+                "currency_id": self.env.ref("base.CAD").id,
                 "invoice_date": "2026-01-15",
                 "invoice_line_ids": [
                     (
@@ -291,9 +293,9 @@ class TestEFTWorkflow(AccountEFTCase):
             .create(
                 {
                     "journal_id": self.journal.id,
-                    "payment_method_id": self.env.ref(
-                        "canada_bank_transfer.payment_method_eft"
-                    ).id,
+                    "payment_method_id": self.eft_method.id,
+                    "partner_bank_id": self.td_account.id,
+                    "currency_id": self.env.ref("base.CAD").id,
                     "amount": 98.0,
                     "payment_difference_handling": "reconcile",
                     "writeoff_account_id": expense_account.id,
@@ -305,8 +307,8 @@ class TestEFTWorkflow(AccountEFTCase):
         payment = self.env["account.payment"].browse(action["res_id"])
 
         # Ensure the payment is posted and includes the write-off line (3 move lines)
-        self.assertEqual(payment.state, "posted")
-        self.assertEqual(len(payment.move_id.line_ids), 3)
+        assert payment.state == "posted"
+        assert len(payment.move_id.line_ids) == 3
         move_line_ids_before = payment.move_id.line_ids.ids
 
         # 3. Scenario 1: Create the EFT from the menu with an inline partner_bank_id update
@@ -319,17 +321,17 @@ class TestEFTWorkflow(AccountEFTCase):
                 ],
             }
         )
-        self.assertEqual(payment.partner_bank_id, second_bank_account)
-        self.assertEqual(payment.move_id.line_ids.ids, move_line_ids_before)
+        assert payment.partner_bank_id == second_bank_account
+        assert payment.move_id.line_ids.ids == move_line_ids_before
 
         # 4. Scenario 2: Update partner_bank_id later on an existing EFT
         eft.write(
             {
                 "payment_ids": [
-                    (1, payment.id, {"partner_bank_id": self.partner_bank.id}),
+                    (1, payment.id, {"partner_bank_id": self.td_account.id}),
                 ]
             }
         )
-        self.assertEqual(payment.partner_bank_id, self.partner_bank)
-        self.assertEqual(payment.move_id.line_ids.ids, move_line_ids_before)
-        self.assertTrue(bill.payment_state in ("in_payment", "paid"))
+        assert payment.partner_bank_id == self.td_account
+        assert payment.move_id.line_ids.ids == move_line_ids_before
+        assert bill.payment_state in ("in_payment", "paid")
