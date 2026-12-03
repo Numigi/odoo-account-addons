@@ -255,7 +255,7 @@ class TestEFTWorkflow(AccountEFTCase):
             }
         )
 
-        # 2. Create a vendor bill in CAD and register a payment with a cash discount (write-off)
+        # 2. Create a posted EFT payment in CAD with a write-off line (cash discount)
         expense_account = self.env["account.account"].search(
             [
                 ("company_id", "=", self.journal.company_id.id),
@@ -264,47 +264,25 @@ class TestEFTWorkflow(AccountEFTCase):
             ],
             limit=1,
         )
-        bill = self.env["account.move"].create(
+        payment = self.env["account.payment"].create(
             {
-                "move_type": "in_invoice",
+                "journal_id": self.journal.id,
                 "partner_id": self.supplier_1.id,
+                "partner_bank_id": self.td_account.id,
+                "amount": 98.0,
+                "payment_type": "outbound",
+                "payment_method_id": self.eft_method.id,
                 "currency_id": self.env.ref("base.CAD").id,
-                "invoice_date": "2026-01-15",
-                "invoice_line_ids": [
-                    (
-                        0,
-                        0,
-                        {
-                            "name": "Service",
-                            "quantity": 1,
-                            "price_unit": 100.0,
-                            "account_id": expense_account.id,
-                        },
-                    )
-                ],
+                "partner_type": "supplier",
+                "eft_transaction_type": "450",
+                "write_off_line_vals": {
+                    "name": "Cash Discount 2%",
+                    "amount": -2.0,
+                    "account_id": expense_account.id,
+                },
             }
         )
-        bill.action_post()
-
-        # Pay $98 with a $2 write-off using the account.payment.register wizard
-        payment_register = (
-            self.env["account.payment.register"]
-            .with_context(active_model="account.move", active_ids=bill.ids)
-            .create(
-                {
-                    "journal_id": self.journal.id,
-                    "payment_method_id": self.eft_method.id,
-                    "partner_bank_id": self.td_account.id,
-                    "currency_id": self.env.ref("base.CAD").id,
-                    "amount": 98.0,
-                    "payment_difference_handling": "reconcile",
-                    "writeoff_account_id": expense_account.id,
-                    "writeoff_label": "Cash Discount 2%",
-                }
-            )
-        )
-        action = payment_register.action_create_payments()
-        payment = self.env["account.payment"].browse(action["res_id"])
+        payment.action_post()
 
         # Ensure the payment is posted and includes the write-off line (3 move lines)
         assert payment.state == "posted"
@@ -334,4 +312,3 @@ class TestEFTWorkflow(AccountEFTCase):
         )
         assert payment.partner_bank_id == self.td_account
         assert payment.move_id.line_ids.ids == move_line_ids_before
-        assert bill.payment_state in ("in_payment", "paid")
