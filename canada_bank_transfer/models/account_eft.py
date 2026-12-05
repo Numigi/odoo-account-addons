@@ -117,11 +117,8 @@ class EFT(models.Model):
 
     def _get_next_eft_sequence(self):
         sequence = self.journal_id.eft_sequence_id
-        number = (
-            sequence._next()
-            if sequence
-            else self.env["ir.sequence"].next_by_code("EFT")
-        )
+        number = sequence._next(
+        ) if sequence else self.env["ir.sequence"].next_by_code("EFT")
         if not number.isdigit():
             raise ValidationError(
                 _(
@@ -142,56 +139,14 @@ class EFT(models.Model):
         to ensure the skip_account_move_synchronization context is applied.
         """
         for payment in self.payment_ids:
+            # Only attempt to auto-assign if the field is currently empty
             if not payment.partner_bank_id:
                 partner_banks = payment.partner_id.bank_ids
                 if len(partner_banks) == 1:
                     payment.partner_bank_id = partner_banks
 
-    def _extract_and_apply_payment_partner_bank(self, vals):
-        """Apply partner_bank_id updates from payment_ids ORM commands safely.
-
-        In Odoo 14, editing `partner_bank_id` inline on `payment_ids` sends
-        `(1, payment_id, {'partner_bank_id': bank_id})` commands. Without
-        `skip_account_move_synchronization=True`, `account.payment.write()`
-        calls `_synchronize_to_moves()`, which attempts to delete and recreate
-        move lines when `writeoff_lines` (cash discount / write-off) exist on
-        a posted payment, raising a UserError.
-        """
-        if "payment_ids" not in vals or not vals["payment_ids"]:
-            return vals
-
-        vals = dict(vals)
-        cleaned_commands = []
-        payments_Model = self.env["account.payment"].with_context(
-            skip_account_move_synchronization=True
-        )
-
-        for command in vals["payment_ids"]:
-            if (
-                isinstance(command, (list, tuple))
-                and len(command) == 3
-                and command[0] == 1
-                and isinstance(command[2], dict)
-                and "partner_bank_id" in command[2]
-            ):
-                payment_id = command[1]
-                subvals = dict(command[2])
-                bank_id = subvals.pop("partner_bank_id")
-                payments_Model.browse(payment_id).write(
-                    {"partner_bank_id": bank_id}
-                )
-                # Keep the (1, id, subvals) command only if other fields were edited
-                if subvals:
-                    cleaned_commands.append((1, payment_id, subvals))
-            else:
-                cleaned_commands.append(command)
-
-        vals["payment_ids"] = cleaned_commands
-        return vals
-
     @api.model
     def create(self, vals):
-        vals = self._extract_and_apply_payment_partner_bank(vals)
         eft = super().create(vals)
         eft._compute_name()
         if eft.payment_ids:
@@ -200,13 +155,10 @@ class EFT(models.Model):
 
     def write(self, vals):
         """
-        Override write to handle new payments linked manually after creation
-        and inline partner_bank_id updates on posted payments with write-offs.
+        Override write to handle new payments linked manually after creation.
         """
-        has_payment_ids = "payment_ids" in vals
-        vals = self._extract_and_apply_payment_partner_bank(vals)
         res = super().write(vals)
-        if has_payment_ids:
+        if "payment_ids" in vals:
             for eft in self:
                 if eft.payment_ids:
                     auto_assign_bank_account_to_payments(eft.payment_ids)
@@ -216,8 +168,7 @@ class EFT(models.Model):
         validated_eft = self.filtered(lambda r: r.state != "draft")
         if validated_eft:
             raise ValidationError(
-                _("You may not delete an EFT that is not draft.")
-            )
+                _("You may not delete an EFT that is not draft."))
         return super().unlink()
 
     def action_draft(self):
@@ -231,20 +182,15 @@ class EFT(models.Model):
         check_payment_state_is_posted(self.payment_ids, self._context)
         check_payment_is_not_sent(self.payment_ids, self._context)
         check_bank_account_is_selected_on_payments(
-            self.payment_ids, self._context
-        )
+            self.payment_ids, self._context)
         check_bank_is_selected_on_bank_accounts(
-            self.payment_ids, self._context
-        )
+            self.payment_ids, self._context)
         check_transit_number_is_set_on_bank_accounts(
-            self.payment_ids, self._context
-        )
+            self.payment_ids, self._context)
         check_institution_number_is_set_on_banks(
-            self.payment_ids, self._context
-        )
+            self.payment_ids, self._context)
         check_account_number_between_7_and_12_digits(
-            self.payment_ids, self._context
-        )
+            self.payment_ids, self._context)
 
     def validate_payments(self):
         self._check_payment_and_bank_accounts()
@@ -266,9 +212,7 @@ class EFT(models.Model):
             }
         )
         for payment in self.payment_ids:
-            wizard.line_ids |= self.env[
-                "account.eft.confirmation.line"
-            ].create(
+            wizard.line_ids |= self.env["account.eft.confirmation.line"].create(
                 {
                     "payment_id": payment.id,
                 }
@@ -306,8 +250,7 @@ class EFT(models.Model):
             self.sequence = self._get_next_eft_sequence()
 
         content = generate_eft(
-            self.journal_id, self.payment_ids, self.sequence
-        )
+            self.journal_id, self.payment_ids, self.sequence)
         self.write(
             {
                 "filename": "{}-{}.txt".format(self.name, self.sequence),
@@ -330,8 +273,7 @@ class EFT(models.Model):
         """
         self.ensure_one()
         template = self.env.ref(
-            "canada_bank_transfer.payment_notice_email_template"
-        )
+            "canada_bank_transfer.payment_notice_email_template")
         return {
             "type": "ir.actions.act_window",
             "res_model": "mail.compose.message",
@@ -360,6 +302,7 @@ def auto_assign_bank_account_to_payments(payments):
     Otherwise, do nothing. We let the user decide what destination
     bank account to use.
     """
+    # Filter out payments that already have a bank account assigned
     unassigned_payments = payments.filtered(lambda p: not p.partner_bank_id)
 
     for payment in unassigned_payments:
